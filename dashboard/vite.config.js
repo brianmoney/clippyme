@@ -33,6 +33,24 @@ const CSP = [
 // Override with CLIPPYME_BACKEND_ORIGIN when running outside compose.
 const BACKEND_ORIGIN = process.env.CLIPPYME_BACKEND_ORIGIN || 'http://clippyme-backend:8000'
 
+// Dev-server Host allow-list (DNS-rebinding hardening). Vite rejects any
+// request whose Host header is not listed here with "Blocked request. This
+// host is not allowed." — so every LAN/Tailscale hostname the dashboard is
+// reached by must be present. IP literals are always allowed by Vite, which
+// is why http://<tailscale-ip>:5175 works while http://<hostname>:5175 403s.
+// Extra names can be added comma-separated via CLIPPYME_ALLOWED_HOSTS.
+const ALLOWED_HOSTS = [
+  'localhost',
+  '127.0.0.1',
+  'aspereo-gpu',
+  'aspereo-gpu.local',
+  'aspereo-gpu.mastodon-moth.ts.net',
+  ...(process.env.CLIPPYME_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((h) => h.trim())
+    .filter(Boolean),
+]
+
 const cspPlugin = () => ({
   name: 'clippyme-inject-csp',
   apply: 'build',
@@ -70,11 +88,9 @@ export default defineConfig({
     },
     // Dev-server Host allow-list. Only local names — the unrelated upstream
     // 'openshorts.app' was removed (DNS-rebinding hardening). Add your own
-    // hostname here if you proxy the dev server through a custom domain.
-    allowedHosts: [
-      'localhost',
-      '127.0.0.1',
-    ],
+    // hostname via ALLOWED_HOSTS above (or CLIPPYME_ALLOWED_HOSTS) if you
+    // proxy the dev server through a custom domain.
+    allowedHosts: ALLOWED_HOSTS,
     proxy: {
       '/api': {
         target: BACKEND_ORIGIN,
