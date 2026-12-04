@@ -26,6 +26,13 @@ const CSP = [
   "object-src 'none'",
 ].join('; ')
 
+// Target for the dev-server proxy. Use the backend's pinned compose
+// container name rather than the bare service name: Docker's embedded DNS
+// only registers the container name here, so `http://backend:8000` fails with
+// EAI_AGAIN and every /api, /videos and /thumbnails request returns a 500.
+// Override with CLIPPYME_BACKEND_ORIGIN when running outside compose.
+const BACKEND_ORIGIN = process.env.CLIPPYME_BACKEND_ORIGIN || 'http://clippyme-backend:8000'
+
 const cspPlugin = () => ({
   name: 'clippyme-inject-csp',
   apply: 'build',
@@ -70,19 +77,19 @@ export default defineConfig({
     ],
     proxy: {
       '/api': {
-        target: 'http://backend:8000',
+        target: BACKEND_ORIGIN,
         changeOrigin: true,
       },
       '/videos': {
-        target: 'http://backend:8000',
+        target: BACKEND_ORIGIN,
         changeOrigin: true,
       },
       '/thumbnails': {
-        target: 'http://backend:8000',
+        target: BACKEND_ORIGIN,
         changeOrigin: true,
       },
       '/fonts': {
-        target: 'http://backend:8000',
+        target: BACKEND_ORIGIN,
         changeOrigin: true,
       }
     }
