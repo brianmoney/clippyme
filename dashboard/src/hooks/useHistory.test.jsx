@@ -50,3 +50,16 @@ test('seedFromBackend sorts merged list newest-first and caps at HISTORY_MAX_ITE
   const stamps = result.current.history.map((e) => e.timestamp);
   expect(stamps).toEqual([...stamps].sort((a, b) => b - a));
 });
+
+test('seedFromBackend keeps a stable identity when the list is over the cap', () => {
+  // Regression: with more on-disk jobs than HISTORY_MAX_ITEMS, a callback that
+  // depended on `history` re-created itself after each merge, re-firing the
+  // History tab's effect and polling /api/history forever.
+  const backend = Array.from({ length: 60 }, (_, i) => ({ jobId: `j${i}`, timestamp: i, clipCount: 1 }));
+  const { result } = renderHook(() => useHistory());
+  const first = result.current.seedFromBackend;
+  act(() => { result.current.seedFromBackend(backend); });
+  act(() => { result.current.seedFromBackend(backend); });
+  expect(result.current.seedFromBackend).toBe(first);
+  expect(result.current.history.length).toBe(50);
+});
