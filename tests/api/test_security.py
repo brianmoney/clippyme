@@ -84,6 +84,21 @@ def test_is_trusted_origin_rejects_none_and_empty(monkeypatch):
     assert is_trusted_origin("") is False
 
 
+def test_is_trusted_origin_accepts_private_network_origin(monkeypatch):
+    # Self-hosted dashboards are reached by whatever LAN/Tailscale address the
+    # host currently has; a literal private/loopback origin is as trusted as a
+    # private-network client. No DNS lookup, so a public name cannot borrow it.
+    monkeypatch.setattr(security, "ALLOWED_ORIGINS", ["http://localhost:5175"])
+    assert is_trusted_origin("http://10.1.10.161:5175") is True
+    assert is_trusted_origin("http://100.103.120.10:5175") is True
+    assert is_trusted_origin("http://192.168.1.50:5175") is True
+
+
+def test_is_trusted_origin_rejects_public_ip_origin(monkeypatch):
+    monkeypatch.setattr(security, "ALLOWED_ORIGINS", ["http://localhost:5175"])
+    assert is_trusted_origin("http://8.8.8.8:5175") is False
+
+
 # --- is_trusted_client_host ------------------------------------------------
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost", "LOCALHOST"])
@@ -93,6 +108,13 @@ def test_is_trusted_client_host_accepts_loopback(host):
 
 @pytest.mark.parametrize("host", ["192.168.1.10", "10.0.0.5", "172.16.0.1"])
 def test_is_trusted_client_host_accepts_private(host):
+    assert is_trusted_client_host(host) is True
+
+
+@pytest.mark.parametrize("host", ["100.64.0.1", "100.103.120.10", "100.127.255.254"])
+def test_is_trusted_client_host_accepts_tailscale_cgnat(host):
+    # Tailscale's 100.64.0.0/10 is not `is_private` in Python, but it is a
+    # tailnet-only mesh address and must count as trusted.
     assert is_trusted_client_host(host) is True
 
 
@@ -175,6 +197,29 @@ def test_require_trusted_request_allows_same_origin_sec_fetch(monkeypatch):
     req = _FakeRequest(origin="http://localhost:5175", client_host="127.0.0.1",
                        sec_fetch_site="same-origin")
     assert require_trusted_config_request(req) is None
+
+
+def test_require_trusted_request_allows_same_origin_from_private_client(monkeypatch):
+    # Regression: when the dashboard is opened at a LAN/Tailscale URL that the
+    # static allow-list does not know, the browser still sends the unforgeable
+    # same-origin marker. Without this, every POST (history restore, compose,
+    # config save) 403'd while GETs kept working — "can't restore any job".
+    monkeypatch.setattr(security, "ALLOWED_ORIGINS", ["http://localhost:5175"])
+    req = _FakeRequest(origin="http://100.103.120.10:5175", client_host="172.20.0.2",
+                       sec_fetch_site="same-origin")
+    assert require_trusted_config_request(req) is None
+
+
+def test_require_trusted_request_same_origin_does_not_rescue_public_client(monkeypatch):
+    # The same-origin shortcut is gated on a trusted client, so a publicly
+    # reachable API cannot have the (spoofable by non-browsers) header used to
+    # bypass the origin gate. Cross-site is still rejected first.
+    monkeypatch.setattr(security, "ALLOWED_ORIGINS", ["http://localhost:5175"])
+    req = _FakeRequest(origin="http://aspereo-gpu:5175", client_host="8.8.8.8",
+                       sec_fetch_site="same-origin")
+    with pytest.raises(HTTPException) as exc:
+        require_trusted_config_request(req)
+    assert exc.value.status_code == 403
 
 
 def test_require_trusted_request_allows_cli_no_sec_fetch():

@@ -4,6 +4,7 @@ import ipaddress
 import os
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
@@ -25,6 +26,10 @@ def parse_allowed_origins(raw_value: Optional[str] = None) -> List[str]:
 
 
 ALLOWED_ORIGINS = parse_allowed_origins(os.environ.get("ALLOWED_ORIGINS"))
+
+# Tailscale allocates from 100.64.0.0/10 (RFC 6598 shared address space). See
+# is_trusted_client_host: this range is tailnet-only but not `is_private`.
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _trust_proxy_enabled() -> bool:
@@ -81,7 +86,20 @@ def client_ip(request: Request) -> str:
 def is_trusted_origin(origin: Optional[str]) -> bool:
     if not origin:
         return False
-    return origin.rstrip("/") in ALLOWED_ORIGINS
+    normalized = origin.rstrip("/")
+    if normalized in ALLOWED_ORIGINS:
+        return True
+    # A dashboard served from a literal private/loopback address is as
+    # trusted as a private-network client (see is_trusted_client_host): the
+    # trust boundary is the private network itself, not a hard-coded list
+    # that cannot know the host's current DHCP/Tailscale address. We never
+    # resolve DNS here, so a public hostname cannot borrow this trust by
+    # pointing at a private IP; only a literal private address passes.
+    try:
+        host = urlsplit(normalized).hostname
+    except ValueError:
+        return False
+    return is_trusted_client_host(host)
 
 
 def is_trusted_client_host(client_host: Optional[str]) -> bool:
@@ -97,6 +115,14 @@ def is_trusted_client_host(client_host: Optional[str]) -> bool:
     except ValueError:
         return False
 
+    # Tailscale hands out 100.64.0.0/10 (CGNAT / shared address space), which
+    # Python does NOT classify as is_private — but it is a tailnet-only,
+    # non-publicly-routable mesh, so it belongs on the trusted side just like
+    # RFC1918. Without this, opening the dashboard at its Tailscale IP and
+    # POSTing (restore/compose/config) falls through to the origin allow-list.
+    if address.version == 4 and address in _TAILSCALE_CGNAT:
+        return True
+
     return address.is_loopback or address.is_private
 
 
@@ -110,14 +136,20 @@ def require_trusted_config_request(request: Request) -> None:
        means a different origin initiated the request, so we reject outright.
        This closes the CSRF hole where a plain HTML ``<form>`` POST (which omits
        ``Origin`` in some browser/network configs) would otherwise fall through
-       to the private-IP branch below and be trusted.
-    2. ``Origin`` — when present it must match the allow-list.
+       to the private-IP branch below and be trusted. ``same-origin`` is the
+       converse and cannot be CSRF: the page is served by this very app, so a
+       trusted-network client is allowed even when its URL (LAN IP, Tailscale
+       name, ...) is not in the static allow-list.
+    2. ``Origin`` — when present it must be an allow-listed or private-network
+       origin.
     3. Private/loopback client IP — only reached for non-browser clients (curl,
        CLI scripts) that send neither ``Sec-Fetch-Site`` nor ``Origin``.
     """
     sec_fetch_site = request.headers.get("sec-fetch-site")
     if sec_fetch_site in ("cross-site", "same-site"):
         raise HTTPException(status_code=403, detail="Cross-site requests are not allowed.")
+    if sec_fetch_site == "same-origin" and is_trusted_client_host(client_ip(request)):
+        return
 
     origin = request.headers.get("origin")
     if origin:
